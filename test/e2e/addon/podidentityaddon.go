@@ -3,14 +3,15 @@ package addon
 import (
 	"context"
 	"strings"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/eks"
 	"github.com/aws/aws-sdk-go-v2/service/eks/types"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/go-logr/logr"
+	"k8s.io/apimachinery/pkg/util/wait"
 	clientgo "k8s.io/client-go/kubernetes"
-	"k8s.io/client-go/util/retry"
 
 	"github.com/aws/eks-hybrid/test/e2e/errors"
 	"github.com/aws/eks-hybrid/test/e2e/kubernetes"
@@ -26,6 +27,9 @@ const (
 	podIdentityAgent          = "eks-pod-identity-agent"
 	bucketObjectKey           = "test"
 	bucketObjectContent       = "RANDOM-WORD"
+
+	serviceAccountRetryInterval = 5 * time.Second
+	serviceAccountRetryTimeout  = 2 * time.Minute
 )
 
 func NewPodIdentityAddon(cluster, roleArn string) PodIdentityAddon {
@@ -45,16 +49,28 @@ func (p PodIdentityAddon) Create(ctx context.Context, logger logr.Logger, eksCli
 	}
 
 	// Provision PodIdentity addon related resources
-	// Create service account in kubernetes with retry for DNS resolution issues
+	// Create service account in kubernetes with retry for DNS resolution issues.
+	// The new cluster endpoint may not resolve right after ACTIVE, and a "no such host"
+	// answer is cached for 60s, so the retry has to last longer than that.
 	logger.Info("Creating service account with retry logic for DNS resolution", "serviceAccount", podIdentityServiceAccount)
-	err := retry.OnError(retry.DefaultBackoff, func(err error) bool {
-		return true
-	}, func() error {
-		return kubernetes.NewServiceAccount(ctx, logger, k8sClient, defaultNamespace, podIdentityServiceAccount)
+	start := time.Now()
+	var lastErr error
+	err := wait.PollUntilContextTimeout(ctx, serviceAccountRetryInterval, serviceAccountRetryTimeout, true, func(ctx context.Context) (bool, error) {
+		lastErr = kubernetes.NewServiceAccount(ctx, logger, k8sClient, defaultNamespace, podIdentityServiceAccount)
+		if lastErr != nil {
+			logger.Info("Creating service account failed, retrying", "serviceAccount", podIdentityServiceAccount, "error", lastErr)
+			return false, nil
+		}
+		return true, nil
 	})
 	if err != nil {
+		// Return the last real error instead of the generic poll timeout.
+		if lastErr != nil {
+			return lastErr
+		}
 		return err
 	}
+	logger.Info("Created service account", "serviceAccount", podIdentityServiceAccount, "took", time.Since(start))
 
 	createPodIdentityAssociationInput := &eks.CreatePodIdentityAssociationInput{
 		ClusterName:    &p.Cluster,
