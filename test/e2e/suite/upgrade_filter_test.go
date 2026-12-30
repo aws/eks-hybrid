@@ -27,6 +27,11 @@ import (
 
 const upgradeOSLabelsFilename = "nodeadm-upgrade-os-labels.txt"
 
+var (
+	requiredUpgradeOSFamilies    = []string{"ubuntu", "rhel", "amazon-linux"}
+	requiredUpgradeArchitectures = []string{"amd64", "arm64"}
+)
+
 func TestNodeadmUpgradeOSLabels(t *testing.T) {
 	labels := readUpgradeOSLabels(t)
 	matrix := OSProviderList(CredentialProviders(), "us-west-2")
@@ -37,23 +42,24 @@ func TestNodeadmUpgradeOSLabels(t *testing.T) {
 
 	t.Run("rejects stale label", func(t *testing.T) {
 		staleLabels := append([]string{}, labels...)
+		replaced := false
 		for index, label := range staleLabels {
 			if label == "rhel9-amd64" {
 				staleLabels[index] = "rhel8-amd64"
+				replaced = true
 				break
 			}
 		}
-		if err := validateUpgradeOSLabels(staleLabels, matrix); err == nil {
-			t.Fatal("expected stale label validation to fail")
+		if !replaced {
+			t.Fatal("test requires rhel9-amd64 in the default labels")
 		}
+		requireValidationErrorContains(t, staleLabels, matrix, `label "rhel8-amd64" is missing`)
 	})
 
 	t.Run("rejects extra valid label", func(t *testing.T) {
 		extraLabels := append([]string{}, labels...)
 		extraLabels = append(extraLabels, "ubuntu2404-amd64")
-		if err := validateUpgradeOSLabels(extraLabels, matrix); err == nil {
-			t.Fatal("expected extra label validation to fail")
-		}
+		requireValidationErrorContains(t, extraLabels, matrix, "expected exactly 6 upgrade OS labels")
 	})
 
 	t.Run("rejects duplicate label", func(t *testing.T) {
@@ -75,29 +81,44 @@ func TestNodeadmUpgradeOSLabels(t *testing.T) {
 	})
 
 	t.Run("requires every OS and architecture pair", func(t *testing.T) {
-		withoutRHELARM := make([]string, 0, len(labels))
-		for _, label := range labels {
-			if label != "rhel9-arm64" {
-				withoutRHELARM = append(withoutRHELARM, label)
+		withoutRHELARM := append([]string{}, labels...)
+		replaced := false
+		for index, label := range withoutRHELARM {
+			if label == "rhel9-arm64" {
+				withoutRHELARM[index] = "ubuntu2404-arm64"
+				replaced = true
+				break
 			}
 		}
-		if err := validateUpgradeOSLabels(withoutRHELARM, matrix); err == nil {
-			t.Fatal("expected missing family and architecture pair validation to fail")
+		if !replaced {
+			t.Fatal("test requires rhel9-arm64 in the default labels")
 		}
+		requireValidationErrorContains(t, withoutRHELARM, matrix, "missing rhel arm64 upgrade coverage")
 	})
 
 	t.Run("requires both credential providers", func(t *testing.T) {
-		withoutIAMRolesAnywhere := make([]OSProvider, 0, len(matrix))
+		const targetLabel = "ubuntu2204-amd64"
+		withoutTargetIAMRA := make([]OSProvider, 0, len(matrix))
 		for _, entry := range matrix {
-			if entry.OS.Name() == labels[0] && entry.Provider.Name() == creds.IamRolesAnywhereCredentialProvider {
+			if entry.OS.Name() == targetLabel && entry.Provider.Name() == creds.IamRolesAnywhereCredentialProvider {
 				continue
 			}
-			withoutIAMRolesAnywhere = append(withoutIAMRolesAnywhere, entry)
+			withoutTargetIAMRA = append(withoutTargetIAMRA, entry)
 		}
-		if err := validateUpgradeOSLabels(labels, withoutIAMRolesAnywhere); err == nil {
-			t.Fatal("expected missing credential provider validation to fail")
-		}
+		requireValidationErrorContains(t, labels, withoutTargetIAMRA, `label "ubuntu2204-amd64" is missing provider "iam-ra"`)
 	})
+}
+
+func requireValidationErrorContains(t *testing.T, labels []string, matrix []OSProvider, expected string) {
+	t.Helper()
+
+	err := validateUpgradeOSLabels(labels, matrix)
+	if err == nil {
+		t.Fatalf("expected validation to fail with %q", expected)
+	}
+	if !strings.Contains(err.Error(), expected) {
+		t.Fatalf("validation error %q does not contain %q", err, expected)
+	}
 }
 
 func readUpgradeOSLabels(t *testing.T) []string {
@@ -163,8 +184,9 @@ func validateUpgradeOSLabels(labels []string, matrix []OSProvider) error {
 	sort.Strings(availableLabels)
 
 	problems := []string{}
-	if len(labels) != 6 {
-		problems = append(problems, fmt.Sprintf("expected exactly 6 upgrade OS labels, got %d", len(labels)))
+	expectedLabelCount := len(requiredUpgradeOSFamilies) * len(requiredUpgradeArchitectures)
+	if len(labels) != expectedLabelCount {
+		problems = append(problems, fmt.Sprintf("expected exactly %d upgrade OS labels, got %d", expectedLabelCount, len(labels)))
 	}
 	coverage := map[string]map[string]bool{}
 	for _, label := range labels {
@@ -194,8 +216,8 @@ func validateUpgradeOSLabels(labels []string, matrix []OSProvider) error {
 		coverage[family][architecture] = true
 	}
 
-	for _, family := range []string{"ubuntu", "rhel", "amazon-linux"} {
-		for _, architecture := range []string{"amd64", "arm64"} {
+	for _, family := range requiredUpgradeOSFamilies {
+		for _, architecture := range requiredUpgradeArchitectures {
 			if !coverage[family][architecture] {
 				problems = append(problems, fmt.Sprintf("missing %s %s upgrade coverage", family, architecture))
 			}
@@ -215,7 +237,7 @@ func upgradeOSFamily(label string) string {
 		return "ubuntu"
 	case strings.HasPrefix(label, "rhel"):
 		return "rhel"
-	case strings.HasPrefix(label, "al"):
+	case strings.HasPrefix(label, "al23-"):
 		return "amazon-linux"
 	default:
 		return ""

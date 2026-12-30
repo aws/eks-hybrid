@@ -40,8 +40,10 @@ SUITE_BIN="$BIN_DIR/${E2E_SUITE:-nodeadm.test}"
 UPGRADE_OS_LABELS_FILE="$REPO_ROOT/hack/nodeadm-upgrade-os-labels.txt"
 DEFAULT_FILTER=""
 if [[ -z "${E2E_FILTER+x}" ]]; then
+  [[ -r "$UPGRADE_OS_LABELS_FILE" ]] || { echo "Missing $UPGRADE_OS_LABELS_FILE" >&2; exit 1; }
   UPGRADE_OS_FILTER=""
   while IFS= read -r label || [[ -n "$label" ]]; do
+    [[ "$label" =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "Invalid label in $UPGRADE_OS_LABELS_FILE: $label" >&2; exit 1; }
     if [[ -n "$UPGRADE_OS_FILTER" ]]; then
       UPGRADE_OS_FILTER+=" || "
     fi
