@@ -1,0 +1,6 @@
+ubuntu2204-amd64
+ubuntu2204-arm64
+rhel9-amd64
+rhel9-arm64
+al23-amd64
+al23-arm64

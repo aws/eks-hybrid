@@ -37,9 +37,22 @@ ARCH="$([ "x86_64" = "$(uname -m)" ] && echo amd64 || echo arm64)"
 BIN_DIR="$REPO_ROOT/_bin/$ARCH"
 
 SUITE_BIN="$BIN_DIR/${E2E_SUITE:-nodeadm.test}"
+UPGRADE_OS_LABELS_FILE="$REPO_ROOT/hack/nodeadm-upgrade-os-labels.txt"
+DEFAULT_FILTER=""
+if [[ -z "${E2E_FILTER+x}" ]]; then
+  UPGRADE_OS_FILTER=""
+  while IFS= read -r label || [[ -n "$label" ]]; do
+    if [[ -n "$UPGRADE_OS_FILTER" ]]; then
+      UPGRADE_OS_FILTER+=" || "
+    fi
+    UPGRADE_OS_FILTER+="$label"
+  done < "$UPGRADE_OS_LABELS_FILE"
+  [[ -n "$UPGRADE_OS_FILTER" ]] || { echo "No labels in $UPGRADE_OS_LABELS_FILE" >&2; exit 1; }
+  DEFAULT_FILTER="(simpleflow) || (upgradeflow && ($UPGRADE_OS_FILTER))"
+fi
 # Use - instead of :- below to differentiate env var not set vs being empty string
 # Substitute only if E2E_FILTER is not set
-FILTER="${E2E_FILTER-(simpleflow) || (upgradeflow && (ubuntu2204-amd64 || rhel8-amd64 || al23-amd64))}"
+FILTER="${E2E_FILTER-$DEFAULT_FILTER}"
 
 mkdir -p $CONFIG_DIR
 
